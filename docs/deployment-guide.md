@@ -74,7 +74,7 @@ The Action commits SVGs to `output/<theme>/` on the default branch. GitHub serve
 
 ## 2. Prebuilt binaries
 
-Each tag under `v*` publishes:
+Each plain `vX.Y.Z` tag publishes (prerelease tags such as `v1.3.0-rc1` do not trigger `release.yml`):
 - Linux `amd64`, `arm64`
 - macOS `amd64`, `arm64`
 - Windows `amd64`
@@ -136,15 +136,19 @@ format-stable, so no data migration is involved.
 
 ## Docker image
 
-Published to `ghcr.io/tiennm99/ghglance:<tag>` on each `v*` release via `.github/workflows/release.yml` (buildx, multi-tag: exact version, major.minor, major, latest).
+Published to `ghcr.io/tiennm99/ghglance:<tag>` on each plain `vX.Y.Z` release (prerelease tags publish nothing) via `.github/workflows/release.yml` (buildx, multi-tag: exact version, major.minor, major, latest).
 
 The Action itself uses a runner-built image by default (`image: Dockerfile` in `action.yml`). To switch to the pre-built image for faster cold starts, edit `action.yml`:
 
 ```yaml
 runs:
   using: docker
-  image: docker://ghcr.io/tiennm99/ghglance:v1
+  image: docker://ghcr.io/tiennm99/ghglance:1
 ```
+
+Image tags drop the `v` (`1.2.0`, `1.2`, `1`, `latest`), so `:v1` does not
+exist. Prefer the exact version (`:1.2.0`) over `:1`: with `:1`, callers
+pinned to an older `@v1.x.y` Action tag would still pull the newest image.
 
 ## Release process
 
@@ -166,8 +170,23 @@ runs:
 
 ## Rollback
 
-- Revert the tag: `git push --delete origin v1.2.0`, delete GitHub release, delete GHCR tag.
-- Users pinned to `@v1` keep working because the previous patch is still tagged.
+By the time a release is found broken, `update-major-tag` has already
+force-moved `v1` to it, and deleting the patch tag does not move `v1` back.
+Every caller on `@v1` keeps running the broken release until `v1` is
+re-pointed.
+
+1. Re-point the floating tag at the last good release:
+   `git tag -f v1 v1.1.0 && git push -f origin v1`. This fully restores
+   Action callers, because `action.yml` builds from the Dockerfile at the
+   tagged commit.
+2. Delete the bad tag and its release: `git push --delete origin v1.2.0`,
+   then delete the GitHub release.
+3. Fix GHCR. The bad release also moved `1`, `1.<minor>` and `latest`.
+   Re-point each to the last good image, for example
+   `docker buildx imagetools create -t ghcr.io/tiennm99/ghglance:1 ghcr.io/tiennm99/ghglance:1.1.0`
+   (repeat for `1.<minor>` and `latest`), then delete the bad `1.2.0` image
+   version. If the bad release was the first in its minor line, delete its
+   `1.<minor>` tag instead of re-pointing it.
 
 ## Rate limit considerations
 
@@ -180,7 +199,7 @@ runs:
 
 No REST calls today. Future `-accurate-languages` mode will push toward 1000+ REST per run; schedule that mode less frequently (weekly, not daily).
 
-The client auto-handles rate-limit responses: on 429 or 403 with `X-RateLimit-Remaining: 0`, it sleeps up to 5 minutes (honoring `Retry-After` / `X-RateLimit-Reset`) and retries once. A reset window longer than 5 min surfaces as an error so CI can reschedule instead of burning runner time. Use the `-timeout` flag (default 30m) to cap total fetch duration; `SIGINT`/`SIGTERM` cancels in-flight requests cleanly.
+The client auto-handles rate-limit responses: a 429, a primary-limit 403 (`X-RateLimit-Remaining: 0`), a secondary-limit 403 (`Retry-After` or a "secondary rate limit" body), or a GraphQL `RATE_LIMITED` error inside a 200. It waits once and retries: for `Retry-After` when sent, else until `X-RateLimit-Reset` when the primary quota is spent, else 60 s. A wait longer than 5 min fails at once so CI can reschedule instead of burning runner time. Use the `-timeout` flag (default 30m) to cap total fetch duration; `SIGINT`/`SIGTERM` cancels in-flight requests cleanly.
 
 ## Troubleshooting
 

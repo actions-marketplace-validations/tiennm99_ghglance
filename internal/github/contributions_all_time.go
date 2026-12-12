@@ -23,9 +23,6 @@ type contributionYearGQL struct {
 				} `json:"weeks"`
 			} `json:"contributionCalendar"`
 			CommitContributionsByRepository []struct {
-				Contributions struct {
-					TotalCount int `json:"totalCount"`
-				} `json:"contributions"`
 				Repository repoNode `json:"repository"`
 			} `json:"commitContributionsByRepository"`
 		} `json:"contributionsCollection"`
@@ -69,23 +66,46 @@ func contributionWindows(year int, now time.Time) [][2]time.Time {
 //   - Days → p.DailyContributionsAllTime
 //   - Commit count → p.TotalCommitsAllTime
 //   - Repos the user committed in → p.SeedRepos (deduplicated by owner/name,
-//     most recently active first)
+//     most recently active first, and, once every window has come back, only
+//     those whose latest window ends within the last year: commit probing
+//     covers only that year, so older repos cannot add a commit and would
+//     cost a request each)
 //
 // Fork and private repos are filtered client-side per opts so the caller can
 // run the same pipeline with different visibility policies. A window that
 // comes back without user data is skipped so the rest still fill in; the
 // skipped windows are reported together as one error once the loop ends.
 func (c *Client) FetchContributionsAllTime(ctx context.Context, p *Profile, opts FetchOptions) error {
+	return c.fetchContributionsAllTime(ctx, p, opts, false)
+}
+
+// fetchContributionsAllTime is FetchContributionsAllTime with one shortcut:
+// with calendarOnlyOld, the years that end before the last-year cutoff are
+// read calendar-only, several to a request (see fetchOldYearCalendars).
+// Their repo lists could only add seeds that the cutoff then drops, so the
+// kept seeds and every card stay the same; only the order of seeds that tie
+// on recency can change, which matters only when the caller caps the seed
+// list, so Collect asks for the shortcut only when it does not.
+func (c *Client) fetchContributionsAllTime(ctx context.Context, p *Profile, opts FetchOptions, calendarOnlyOld bool) error {
 	years := append([]int(nil), p.ContributionYears...)
 	sort.Ints(years) // ascending so the concatenated series is oldest→newest
 
 	lastActive := map[string]time.Time{} // "owner/name" → end of latest window it appeared in
-	now := time.Now().UTC()
+	now := c.clock().UTC()
 	var missing []string
+	complete := false
 
 	// Rank on every exit path, so a cap applied to a partial list still
-	// keeps the most recently active repos.
-	defer func() { rankByRecentActivity(p.SeedRepos, lastActive) }()
+	// keeps the most recently active repos. Trim only when every window
+	// came back: after an error or a skipped window, a repo's latest
+	// activity may sit in a window never read, and dropping it would hide
+	// its last-year commits from the commit probe.
+	defer func() {
+		rankByRecentActivity(p.SeedRepos, lastActive)
+		if complete {
+			p.SeedRepos = dropInactiveSince(p.SeedRepos, lastActive, now.AddDate(-1, 0, 0))
+		}
+	}()
 
 	fetch := func(from, to time.Time, foldCalendar bool) (bool, error) {
 		saturated, err := c.fetchContributionWindow(ctx, p, opts, from, to, lastActive, foldCalendar)
@@ -96,7 +116,9 @@ func (c *Client) FetchContributionsAllTime(ctx context.Context, p *Profile, opts
 		return saturated, err
 	}
 
-	for _, y := range years {
+	// quarters folds one year through the quarter windows, re-asking a
+	// saturated quarter by month.
+	quarters := func(y int) error {
 		for _, w := range contributionWindows(y, now) {
 			saturated, err := fetch(w[0], w[1], true)
 			if err != nil {
@@ -116,8 +138,43 @@ func (c *Client) FetchContributionsAllTime(ctx context.Context, p *Profile, opts
 				}
 			}
 		}
+		return nil
 	}
-	if len(missing) > 0 {
+
+	cutoff := now.AddDate(-1, 0, 0)
+	var old []int
+	if calendarOnlyOld && oldYearsCalendarOnly && !c.serialFetch {
+		for _, y := range years {
+			if !yearEnd(y).Before(cutoff) {
+				break
+			}
+			old = append(old, y)
+		}
+	}
+	// Old years first and in order, so the days append oldest first, as
+	// the quarter loop appends them.
+	cache := newYearCalendarCache(p.Login, old)
+	for _, y := range old {
+		yc, ok := cache.get(ctx, c, y)
+		if !ok {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := quarters(y); err != nil {
+				return err
+			}
+			continue
+		}
+		p.TotalCommitsAllTime += yc.total
+		p.DailyContributionsAllTime = append(p.DailyContributionsAllTime, yc.days...)
+	}
+	for _, y := range years[len(old):] {
+		if err := quarters(y); err != nil {
+			return err
+		}
+	}
+	complete = len(missing) == 0
+	if !complete {
 		return fmt.Errorf("%w for %s; all-time totals are partial", errNoUserData, strings.Join(missing, ", "))
 	}
 	return nil
@@ -132,6 +189,18 @@ func rankByRecentActivity(repos []RepoInfo, lastActive map[string]time.Time) {
 	sort.SliceStable(repos, func(i, j int) bool {
 		return lastActive[repos[i].Owner+"/"+repos[i].Name].After(lastActive[repos[j].Owner+"/"+repos[j].Name])
 	})
+}
+
+// dropInactiveSince keeps the repos whose latest window ends at or after
+// cutoff. repos must already be ranked by rankByRecentActivity, so the kept
+// ones are a prefix.
+func dropInactiveSince(repos []RepoInfo, lastActive map[string]time.Time, cutoff time.Time) []RepoInfo {
+	for i, r := range repos {
+		if lastActive[r.Owner+"/"+r.Name].Before(cutoff) {
+			return repos[:i]
+		}
+	}
+	return repos
 }
 
 // monthWindows splits an arbitrary window into calendar months, clamped to the

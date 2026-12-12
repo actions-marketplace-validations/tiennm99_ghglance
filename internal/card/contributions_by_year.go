@@ -2,11 +2,12 @@ package card
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
 )
 
 type contributionsByYearCard struct{}
@@ -17,8 +18,8 @@ func (contributionsByYearCard) SVG(p *github.Profile, t theme.Theme) ([]byte, er
 	const (
 		width    = 340
 		height   = 200
-		leftAxis = 35
-		rightPad = 15
+		leftPad  = 20
+		rightPad = 20
 		topPad   = 45
 		chartH   = 110
 		barGap   = 2
@@ -30,13 +31,12 @@ func (contributionsByYearCard) SVG(p *github.Profile, t theme.Theme) ([]byte, er
 	b.WriteString(header(width, height, t.Background, t.Stroke, t.StrokeOpacity, t.Title, "Contributions by Year"))
 
 	if len(buckets) == 0 {
-		fmt.Fprintf(&b, `
-  <text x="25" y="100" font-size="13" fill="%s">No contribution data available.</text>`, t.Muted)
+		writeEmpty(&b, "No contribution data available.", t)
 		b.WriteString(footer)
 		return []byte(b.String()), nil
 	}
 
-	chartW := width - leftAxis - rightPad
+	chartW := width - leftPad - rightPad
 	barW := float64(chartW-barGap*(len(buckets)-1)) / float64(len(buckets))
 
 	var maxVal int
@@ -47,28 +47,40 @@ func (contributionsByYearCard) SVG(p *github.Profile, t theme.Theme) ([]byte, er
 			peakIdx = i
 		}
 	}
-	yMax, ticks := yScale(maxVal)
-	writeYAxis(&b, axisLeft, leftAxis, topPad, chartH, ticks, yMax, t.Muted)
+	// No Y axis: every bar prints its own value, so bars scale against the
+	// tallest one and the chart takes the width an axis gutter would use.
+	yMax := float64(max(maxVal, 1))
 
 	// X axis baseline.
 	fmt.Fprintf(&b, `
   <line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s"/>`,
-		leftAxis, topPad+chartH, leftAxis+chartW, topPad+chartH, t.Muted)
+		leftPad, topPad+chartH, leftPad+chartW, topPad+chartH, t.Muted)
 
 	// Bars + year labels. Peak year uses Accent; others use a muted Accent
 	// mix so the eye snaps to the year that matters most.
 	dim := mixHex(t.Background, t.Accent, 0.55)
 	for i, bk := range buckets {
 		barH := float64(chartH) * float64(bk.Count) / yMax
-		x := float64(leftAxis) + (barW+float64(barGap))*float64(i)
+		if bk.Count > 0 {
+			// A tiny year beside a huge peak would draw a sub-pixel bar that
+			// merges with the baseline.
+			barH = math.Max(barH, minYearBarH)
+		}
+		x := float64(leftPad) + (barW+float64(barGap))*float64(i)
 		y := float64(topPad+chartH) - barH
 		fill := dim
 		if i == peakIdx {
 			fill = t.Accent
 		}
 		fmt.Fprintf(&b, `
-  <rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" rx="2" fill="%s"><title>%d — %d commits</title></rect>`,
+  <rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" rx="2" fill="%s"><title>%d — %d contributions</title></rect>`,
 			x, y, barW, barH, fill, bk.Year, bk.Count)
+
+		if v := compactInt(bk.Count); bk.Count > 0 && float64(len(v))*float64(fontAxis)*0.6 <= barW+float64(barGap) {
+			fmt.Fprintf(&b, `
+  <text x="%.2f" y="%.2f" font-size="%d" fill="%s" text-anchor="middle">%s</text>`,
+				x+barW/2, y-3, fontAxis, t.Text, v)
+		}
 
 		if yearLabelVisible(i, len(buckets), barW+float64(barGap)) {
 			cx := x + barW/2
@@ -81,6 +93,9 @@ func (contributionsByYearCard) SVG(p *github.Profile, t theme.Theme) ([]byte, er
 	b.WriteString(footer)
 	return []byte(b.String()), nil
 }
+
+// minYearBarH is the shortest bar a year with any contribution gets.
+const minYearBarH = 2.0
 
 // yearBucket holds a calendar-year aggregate count.
 type yearBucket struct {
@@ -145,5 +160,22 @@ func yearLabelStride(n int) int {
 		return 2
 	default:
 		return 3
+	}
+}
+
+// compactInt shortens large counts for bar labels: 950, 8.4k, 12k, 1.2M.
+// Every branch rounds rather than truncates.
+func compactInt(n int) string {
+	switch {
+	case n < 1000:
+		return fmt.Sprintf("%d", n)
+	case n < 10_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1000), ".0") + "k"
+	case n < 999_500:
+		// Round to the nearest thousand; 999,500 and up would print "1000k",
+		// so the bound hands them to the M branch instead.
+		return fmt.Sprintf("%dk", (n+500)/1000)
+	default:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000_000), ".0") + "M"
 	}
 }

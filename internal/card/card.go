@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
 )
 
 // Card renders one SVG for a Profile under the given theme.
@@ -22,20 +22,16 @@ type Card interface {
 // kebab-case — README authors embed them by name, not by lexicographic order.
 var allCards = []Card{
 	profileCard{},
-	reposPerLanguageCard{},
-	mostCommitLanguageCard{},
 	statsCard{},
-	productiveCard{},
-	productiveWeekdayCard{},
-	contributionsCard{},
+	languagesBySizeCard{},
+	mostCommitLanguageCard{},
 	contributionsHeatmapCard{},
-	topStarredReposCard{},
-	streakCard{},
-	mostCommitLanguageAllTimeCard{},
-	productiveAllTimeCard{},
-	productiveWeekdayAllTimeCard{},
-	contributionsAllTimeCard{},
 	contributionsByYearCard{},
+	topCommitReposCard{},
+	topStarredReposCard{},
+	outsidePRsCard{},
+	streakCard{},
+	punchCard{},
 	recordsCard{},
 }
 

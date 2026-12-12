@@ -13,32 +13,22 @@ type profileGQL struct {
 		ID        string `json:"id"`
 		Login     string `json:"login"`
 		Name      string `json:"name"`
-		Bio       string `json:"bio"`
-		AvatarURL string `json:"avatarUrl"`
 		Company   string `json:"company"`
 		Location  string `json:"location"`
 		Website   string `json:"websiteUrl"`
 		CreatedAt string `json:"createdAt"`
 
 		Followers struct{ TotalCount int } `json:"followers"`
-		Following struct{ TotalCount int } `json:"following"`
 
 		PullRequests struct{ TotalCount int } `json:"pullRequests"`
 		Issues       struct{ TotalCount int } `json:"issues"`
 
-		RepositoriesContributedTo struct{ TotalCount int } `json:"repositoriesContributedTo"`
-
 		ContributionsCollection struct {
 			ContributionYears                   []int `json:"contributionYears"`
 			TotalCommitContributions            int   `json:"totalCommitContributions"`
-			TotalIssueContributions             int   `json:"totalIssueContributions"`
-			TotalPullRequestContributions       int   `json:"totalPullRequestContributions"`
 			TotalPullRequestReviewContributions int   `json:"totalPullRequestReviewContributions"`
-			TotalRepositoryContributions        int   `json:"totalRepositoryContributions"`
-			RestrictedContributionsCount        int   `json:"restrictedContributionsCount"`
 			ContributionCalendar                struct {
-				TotalContributions int `json:"totalContributions"`
-				Weeks              []struct {
+				Weeks []struct {
 					ContributionDays []struct {
 						ContributionCount int    `json:"contributionCount"`
 						Date              string `json:"date"`
@@ -66,8 +56,8 @@ type profileGQL struct {
 type FetchOptions struct {
 	IncludeForks   bool
 	IncludePrivate bool
-	// IncludeOrgRepos widens the repo-owned aggregates (stars, forks, repo
-	// count, repos-per-language, top-starred) beyond the user's own namespace
+	// IncludeOrgRepos widens the repo-owned aggregates (stars, repo
+	// count, languages-by-size, top-starred) beyond the user's own namespace
 	// to org-owned repos they administer. Off by default: turning it on
 	// changes every one of those numbers, so it stays an explicit opt-in.
 	IncludeOrgRepos bool
@@ -98,7 +88,7 @@ func ownedByUser(r repoNode, login string, opts FetchOptions) bool {
 	return opts.IncludeOrgRepos && r.ViewerPermission == adminPermission
 }
 
-// FetchProfile collects profile, stats and repos-per-language data for the
+// FetchProfile collects profile, stats and language-size data for the
 // given user. Owned repos are paginated up to 10 pages (1000 repos) as a
 // safety cap. Forks and private repos are filtered client-side per opts.
 func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptions) (*Profile, error) {
@@ -107,7 +97,7 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 	}
 
 	p := &Profile{Login: login}
-	reposPerLang := map[string]int64{}
+	bytesPerLang := map[string]int64{}
 	langColor := map[string]string{}
 	repoCount := 0
 
@@ -140,8 +130,6 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 			}
 			p.ID = u.ID
 			p.Name = u.Name
-			p.Bio = u.Bio
-			p.AvatarURL = u.AvatarURL
 			p.Company = u.Company
 			p.Location = u.Location
 			p.Website = u.Website
@@ -149,15 +137,12 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 				p.CreatedAt = t
 			}
 			p.Followers = u.Followers.TotalCount
-			p.Following = u.Following.TotalCount
 			p.TotalPRs = u.PullRequests.TotalCount
 			p.TotalIssues = u.Issues.TotalCount
-			p.TotalContributedTo = u.RepositoriesContributedTo.TotalCount
 
 			cc := u.ContributionsCollection
 			p.TotalCommits = cc.TotalCommitContributions
 			p.TotalReviews = cc.TotalPullRequestReviewContributions
-			p.TotalContributionsLastYear = cc.ContributionCalendar.TotalContributions + cc.RestrictedContributionsCount
 			p.ContributionYears = append([]int(nil), cc.ContributionYears...)
 
 			// Flatten week → day into a linear daily series sorted by date.
@@ -187,18 +172,14 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 			}
 			repoCount++
 			p.TotalStars += r.StargazerCount
-			p.TotalForks += r.ForkCount
 
 			info := r.toRepoInfo(p.Login)
-			if r.PrimaryLanguage != nil {
-				reposPerLang[r.PrimaryLanguage.Name]++
-				if _, ok := langColor[r.PrimaryLanguage.Name]; !ok {
-					langColor[r.PrimaryLanguage.Name] = r.PrimaryLanguage.Color
-				}
-			}
-			for _, e := range r.Languages.Edges {
-				if _, ok := langColor[e.Node.Name]; !ok {
-					langColor[e.Node.Name] = e.Node.Color
+			if !r.IsFork {
+				for _, e := range r.Languages.Edges {
+					if _, ok := langColor[e.Node.Name]; !ok {
+						langColor[e.Node.Name] = e.Node.Color
+					}
+					bytesPerLang[e.Node.Name] += e.Size
 				}
 			}
 			p.TopRepos = append(p.TopRepos, info)
@@ -211,7 +192,7 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 		cursor = &end
 	}
 
-	p.ReposByLanguage = sortLangStats(reposPerLang, langColor)
+	p.LanguagesBySize = sortLangStats(bytesPerLang, langColor)
 	p.RepoCount = repoCount
 	return p, nil
 }
@@ -229,4 +210,50 @@ func sortLangStats(values map[string]int64, color map[string]string) []LangStat 
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+// sortRepoCommits orders repos by commits desc; ties break by owner/name so
+// the order is stable across runs.
+func sortRepoCommits(rs []RepoCommits) {
+	sort.SliceStable(rs, func(i, j int) bool {
+		if rs[i].Commits != rs[j].Commits {
+			return rs[i].Commits > rs[j].Commits
+		}
+		return rs[i].Repo.Owner+"/"+rs[i].Repo.Name < rs[j].Repo.Owner+"/"+rs[j].Repo.Name
+	})
+}
+
+// topCommitReposGQL mirrors topCommitReposQuery.
+type topCommitReposGQL struct {
+	User *struct {
+		ContributionsCollection struct {
+			CommitContributionsByRepository []struct {
+				Contributions struct {
+					TotalCount int `json:"totalCount"`
+				} `json:"contributions"`
+				Repository repoNode `json:"repository"`
+			} `json:"commitContributionsByRepository"`
+		} `json:"contributionsCollection"`
+	} `json:"user"`
+}
+
+// FetchTopCommitRepos fills p.TopCommitRepos with last year's most-committed
+// repos, filtered by opts like the seed list.
+func (c *Client) FetchTopCommitRepos(ctx context.Context, p *Profile, opts FetchOptions) error {
+	var resp topCommitReposGQL
+	if err := c.query(ctx, topCommitReposQuery, map[string]any{"login": p.Login}, &resp); err != nil {
+		return err
+	}
+	if resp.User == nil {
+		return errNoUserData
+	}
+	for _, cr := range resp.User.ContributionsCollection.CommitContributionsByRepository {
+		r := cr.Repository
+		if (r.IsFork && !opts.IncludeForks) || (r.IsPrivate && !opts.IncludePrivate) {
+			continue
+		}
+		p.TopCommitRepos = append(p.TopCommitRepos, RepoCommits{Repo: r.toRepoInfo(p.Login), Commits: cr.Contributions.TotalCount})
+	}
+	sortRepoCommits(p.TopCommitRepos)
+	return nil
 }

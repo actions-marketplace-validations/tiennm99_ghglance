@@ -25,13 +25,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: tiennm99/ghglance@v1
+      - uses: tiennm99/ghglance@v2
         with:
           user: ${{ github.repository_owner }}
           token: ${{ secrets.GHGLANCE_TOKEN }}
           themes: dracula,github_dark,tokyonight
-          tz: Asia/Saigon
-          # start_of_week: monday   # optional; default sunday — rotates heatmap rows + weekday bars
+          tz: Asia/Ho_Chi_Minh
+          # start_of_week: monday   # optional; default sunday — rotates heatmap and punch-card rows
           include_forks: "false"
           include_private: "false"
           commit_changes: "true"
@@ -53,22 +53,21 @@ Create one at <https://github.com/settings/tokens> → "Generate new token (clas
 ### Embedding in README
 
 ```md
-![profile](./output/dracula/profile-details.svg)
-![repos-per-language](./output/dracula/repos-per-language.svg)
-![most-commit-language](./output/dracula/most-commit-language.svg)
+![profile-details](./output/dracula/profile-details.svg)
 ![stats](./output/dracula/stats.svg)
-![productive-time](./output/dracula/productive-time.svg)
-![productive-weekday](./output/dracula/productive-weekday.svg)
-![contributions](./output/dracula/contributions.svg)
+![languages-by-size](./output/dracula/languages-by-size.svg)
+![most-commit-language](./output/dracula/most-commit-language.svg)
 ![contributions-heatmap](./output/dracula/contributions-heatmap.svg)
-![top-starred-repos](./output/dracula/top-starred-repos.svg)
-![streak](./output/dracula/streak.svg)
-![most-commit-language-all-time](./output/dracula/most-commit-language-all-time.svg)
-![productive-time-all-time](./output/dracula/productive-time-all-time.svg)
-![productive-weekday-all-time](./output/dracula/productive-weekday-all-time.svg)
-![contributions-all-time](./output/dracula/contributions-all-time.svg)
 ![contributions-by-year](./output/dracula/contributions-by-year.svg)
+![top-commit-repos](./output/dracula/top-commit-repos.svg)
+![top-starred-repos](./output/dracula/top-starred-repos.svg)
+![outside-prs](./output/dracula/outside-prs.svg)
+![streak](./output/dracula/streak.svg)
+![punch-card](./output/dracula/punch-card.svg)
+![records](./output/dracula/records.svg)
 ```
+
+These are all 12 cards; the README card table describes each one.
 
 The Action commits SVGs to `output/<theme>/` on the default branch. GitHub serves them from the raw URL the README references.
 
@@ -93,7 +92,7 @@ curl -L https://github.com/tiennm99/ghglance/releases/latest/download/ghglance_l
 ## 3. go install
 
 ```sh
-go install github.com/tiennm99/ghglance@latest
+go install github.com/tiennm99/ghglance/v2@latest
 ```
 
 Requires Go 1.26+. Puts the binary in `$(go env GOPATH)/bin`.
@@ -138,28 +137,27 @@ format-stable, so no data migration is involved.
 
 Published to `ghcr.io/tiennm99/ghglance:<tag>` on each plain `vX.Y.Z` release (prerelease tags publish nothing) via `.github/workflows/release.yml` (buildx, multi-tag: exact version, major.minor, major, latest).
 
-The Action itself uses a runner-built image by default (`image: Dockerfile` in `action.yml`). To switch to the pre-built image for faster cold starts, edit `action.yml`:
-
-```yaml
-runs:
-  using: docker
-  image: docker://ghcr.io/tiennm99/ghglance:1
-```
-
-Image tags drop the `v` (`1.2.0`, `1.2`, `1`, `latest`), so `:v1` does not
-exist. Prefer the exact version (`:1.2.0`) over `:1`: with `:1`, callers
-pinned to an older `@v1.x.y` Action tag would still pull the newest image.
+The Action runs the image its own release published: `action.yml` names it
+by exact version (`image: docker://ghcr.io/tiennm99/ghglance:X.Y.Z`), so a
+run pulls a finished image instead of building the Dockerfile, and a caller
+pinned to `@vX.Y.Z` runs exactly that release. Image tags drop the `v`
+(`2.4.0`, `2.4`, `2`, `latest`).
 
 ## Release process
 
-1. Tag: `git tag -a v1.2.0 -m "..." && git push origin v1.2.0`.
-2. `release.yml` runs `go vet` + `go test` as a gate before the docker and
-   binaries jobs. If tests fail, no artifacts ship.
+1. Set `image:` in `action.yml` to `docker://ghcr.io/tiennm99/ghglance:1.2.0`
+   (the version about to be tagged) and commit it.
+2. Tag: `git tag -a v1.2.0 -m "..." && git push origin v1.2.0`.
+   `release.yml` runs `go vet` + `go test`, and checks that `action.yml`
+   names this version's image, as a gate before the docker and binaries
+   jobs. If either fails, no artifacts ship.
 3. On green, GHCR push + cross-platform binary artifacts happen automatically.
-4. The `update-major-tag` job force-moves the floating major tag (e.g. `v1`)
+4. The `update-major-tag` job force-moves the floating major tag (e.g. `v2`)
    to this release's commit after test + docker + binaries all pass.
-   Consumers pinned to `tiennm99/ghglance@v1` pick up the release on their
-   next Action run without a workflow edit.
+   Consumers pinned to `tiennm99/ghglance@v2` pick up the release on their
+   next Action run without a workflow edit. The tag is named after the
+   pushed tag's major, so the first `v2.0.0` creates `v2` and leaves `v1`
+   on the last v1 release.
 5. Docker base images and third-party actions are SHA-pinned (with version
    comments) so mutable-tag changes upstream can't rewrite a released image.
 6. **Marketplace:** the action is listed on the GitHub Marketplace as
@@ -177,8 +175,8 @@ re-pointed.
 
 1. Re-point the floating tag at the last good release:
    `git tag -f v1 v1.1.0 && git push -f origin v1`. This fully restores
-   Action callers, because `action.yml` builds from the Dockerfile at the
-   tagged commit.
+   Action callers, because the `action.yml` at that commit names that
+   release's exact image.
 2. Delete the bad tag and its release: `git push --delete origin v1.2.0`,
    then delete the GitHub release.
 3. Fix GHCR. The bad release also moved `1`, `1.<minor>` and `latest`.
@@ -192,12 +190,12 @@ re-pointed.
 
 | Scenario | GraphQL calls per run | Notes |
 | --- | --- | --- |
-| Typical user, defaults | 15–40 | Well under 5000 pts/hr |
-| Active user (8 years, 30+ seed repos) | 40–80 | Still comfortable |
-| `-include-private=true` with 100+ work repos | 80–200 | Fine for daily cron |
+| Small account (`octocat`, measured) | 15 | Well under 5000 pts/hr |
+| Active user (17 years, about 30 seed repos; `yyx990803`, measured) | 34 | Still comfortable |
+| Heavy account (9 years, 100+ seed repos, `commits_per_repo: 0`, private repos; measured) | 41 | About 1.5 min; 225 with one page per request |
 | Adversarial user with 500+ committed repos/year | Capped by `maxRepositories: 100` per year query | Long tail drops silently |
 
-No REST calls today. Future `-accurate-languages` mode will push toward 1000+ REST per run; schedule that mode less frequently (weekly, not daily).
+One REST call per run (the public org list behind the hidden-membership mask), counted against the separate 5000/hr core limit. Future `-accurate-languages` mode will push toward 1000+ REST per run; schedule that mode less frequently (weekly, not daily).
 
 The client auto-handles rate-limit responses: a 429, a primary-limit 403 (`X-RateLimit-Remaining: 0`), a secondary-limit 403 (`Retry-After` or a "secondary rate limit" body), or a GraphQL `RATE_LIMITED` error inside a 200. It waits once and retries: for `Retry-After` when sent, else until `X-RateLimit-Reset` when the primary quota is spent, else 60 s. A wait longer than 5 min fails at once so CI can reschedule instead of burning runner time. Use the `-timeout` flag (default 30m) to cap total fetch duration; `SIGINT`/`SIGTERM` cancels in-flight requests cleanly.
 

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
 )
 
 type profileCard struct{}
@@ -24,7 +24,7 @@ func (profileCard) SVG(p *github.Profile, t theme.Theme) ([]byte, error) {
 		width    = 340
 		height   = 200
 		rowX     = 20
-		rowY0    = 60
+		rowY0    = 68 // centres the full six rows under the title; fewer rows stay top-aligned
 		rowDY    = 20
 		iconSize = 12
 		maxRows  = 7
@@ -86,12 +86,12 @@ func buildProfileRows(p *github.Profile) []profileRow {
 	if !p.CreatedAt.IsZero() {
 		rows = append(rows, profileRow{
 			icon:  iconClock,
-			value: fmt.Sprintf("%s (%s)", p.CreatedAt.Format("2006-01-02"), ageAgo(p.CreatedAt)),
+			value: fmt.Sprintf("Joined %s (%s)", p.CreatedAt.Format("Jan 2, 2006"), ageAgo(p.CreatedAt)),
 		})
 	}
 	rows = append(rows, profileRow{
 		icon:  iconPeople,
-		value: fmt.Sprintf("%s followers · %s following", formatInt(p.Followers), formatInt(p.Following)),
+		value: fmt.Sprintf("%s followers", formatInt(p.Followers)),
 	})
 	rows = append(rows, profileRow{
 		icon:  iconRepos,

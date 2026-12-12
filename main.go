@@ -11,11 +11,15 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	// Embedded IANA database as the fallback when the host's zoneinfo is
+	// missing or trimmed: GitHub runners lack legacy names such as
+	// Asia/Saigon, and without this -tz silently fell back to UTC there.
+	_ "time/tzdata"
 
-	"github.com/tiennm99/ghglance/internal/card"
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
-	"github.com/tiennm99/ghglance/internal/web"
+	"github.com/tiennm99/ghglance/v2/internal/card"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/web"
 )
 
 func main() {
@@ -24,14 +28,17 @@ func main() {
 		token          = flag.String("token", os.Getenv("GITHUB_TOKEN"), "GitHub token (or env GITHUB_TOKEN); not used by -serve, which runs every generation on the visitor's sign-in or pasted token")
 		out            = flag.String("out", "output", "output directory")
 		themesFlag     = flag.String("themes", "dracula", "comma-separated theme ids, or 'all'")
-		tzName         = flag.String("tz", "Local", "timezone for productive-time card (IANA name, e.g. Asia/Saigon)")
-		topRepos       = flag.Int("top-repos", 0, "optional cap on seed repos probed for commit history, keeping the most recently active ones (0 = unlimited)")
-		perRepo        = flag.Int("commits-per-repo", 500, "max commits sampled per repo, 0 = every commit (covers both last-year and all-time aggregates)")
+		tzName         = flag.String("tz", "Local", "IANA timezone for the punch card's commit hours, e.g. Asia/Ho_Chi_Minh")
+		topRepos       = flag.Int("top-repos", 0, "optional cap on seed repos probed for last-year commit history, keeping the most recently active ones (0 = unlimited)")
+		perRepo        = flag.Int("commits-per-repo", 500, "max last-year commits sampled per repo, 0 = every commit from the last year")
 		includeForks   = flag.Bool("include-forks", true, "include forked repos in stats and commit probing")
 		includePrivate = flag.Bool("include-private", true, "include private repos in repo lists, stars, languages and commit sampling (requires PAT with repo scope; silently no-op otherwise); contribution totals reflect whatever the token can read")
-		includeOrgs    = flag.Bool("include-org-repos", false, "count org-owned repos you administer toward stars, repo count, repos-per-language and top-starred")
+		includeOrgs    = flag.Bool("include-org-repos", false, "count org-owned repos you administer toward stars, repo count, languages-by-size and top-starred")
+		ownOwners      = flag.String("own-owners", github.DefaultOwnOwners, "owners whose repos are not outside for the outside-PRs card, comma-separated; @orgs = every org you belong to that the token can see (empty = only -user)")
+		strict         = flag.Bool("strict", false, "exit with an error instead of writing cards when any fetch stage fails, so cards from an earlier complete run stay")
+		authorDate     = flag.Bool("author-date", false, "date commits on the punch card and most-commit-language card by author date (when the change was written) instead of commit date (when it last landed, moved by rebases)")
 		timeout        = flag.Duration("timeout", 30*time.Minute, "overall deadline for fetch phase; per generation job under -serve (0 = no limit)")
-		startOfWeek    = flag.String("start-of-week", "sunday", "first day of week for heatmap rows and weekday bars (sunday|monday|tuesday|…)")
+		startOfWeek    = flag.String("start-of-week", "sunday", "first day of week for heatmap and punch-card rows and the best-week record (sunday|monday|tuesday|…)")
 		listThemes     = flag.Bool("list-themes", false, "print available theme ids and exit")
 		serve          = flag.String("serve", "", "run the web UI on this address (e.g. :8080) instead of generating once")
 		dataDir        = flag.String("data-dir", "data", "web UI: directory holding generated cards")
@@ -105,6 +112,12 @@ func main() {
 		weekStart = time.Sunday
 	}
 
+	own, err := github.ParseOwnOwners(*ownOwners)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(2)
+	}
+
 	opts := github.FetchOptions{
 		IncludeForks:    *includeForks,
 		IncludePrivate:  *includePrivate,
@@ -126,17 +139,38 @@ func main() {
 		cancel()
 	}()
 
-	profile, err := github.Collect(ctx, github.NewClient(*token), *user, github.CollectConfig{
-		Options:        opts,
-		Location:       loc,
-		WeekStart:      weekStart,
-		TopRepos:       *topRepos,
-		CommitsPerRepo: *perRepo,
+	dateBy := github.CommitterDate
+	if *authorDate {
+		dateBy = github.AuthorDate
+	}
+	// In a GitHub Actions run, workflow commands turn warnings and the fatal
+	// error into annotations on the run's summary page.
+	inActions := os.Getenv("GITHUB_ACTIONS") == "true"
+	client := github.NewClient(*token)
+	started := time.Now()
+	profile, err := github.Collect(ctx, client, *user, github.CollectConfig{
+		Options:          opts,
+		Location:         loc,
+		WeekStart:        weekStart,
+		TopRepos:         *topRepos,
+		CommitsPerRepo:   *perRepo,
+		OwnOwners:        own,
+		Strict:           *strict,
+		StrictCardStages: *strict,
+		DateBy:           dateBy,
 		Warnf: func(format string, args ...any) {
-			fmt.Fprintf(os.Stderr, "warn: "+format+"\n", args...)
+			msg := fmt.Sprintf(format, args...)
+			if inActions {
+				fmt.Printf("::warning title=ghglance::%s\n", escapeWorkflowData(msg))
+			}
+			fmt.Fprintf(os.Stderr, "warn: %s\n", msg)
 		},
 	})
+	fmt.Println(fetchSummary(client.Stats(), time.Since(started)))
 	if err != nil {
+		if inActions {
+			fmt.Printf("::error title=ghglance::%s\n", escapeWorkflowData(err.Error()))
+		}
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
@@ -148,6 +182,24 @@ func main() {
 		}
 		fmt.Printf("wrote %s/%s/\n", *out, t.ID)
 	}
+}
+
+// fetchSummary is the one line printed after the fetch: how many API
+// requests it sent, how long it took and, when GitHub said, how much of the
+// hourly rate limit is used so far (by every run on that token, not just
+// this one).
+func fetchSummary(s github.StatsSnapshot, took time.Duration) string {
+	line := fmt.Sprintf("fetched in %s with %d API requests", took.Round(time.Second), s.Requests)
+	if s.HaveRateLimit {
+		line += fmt.Sprintf("; %s rate limit used %d of %d this hour", s.RateLimitResource, s.RateLimitUsed, s.RateLimit)
+	}
+	return line
+}
+
+// escapeWorkflowData escapes a message for a workflow command, as GitHub's
+// toolkit does, so a newline or percent sign cannot end or forge one.
+func escapeWorkflowData(s string) string {
+	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
 }
 
 // missingOAuthSettings names each empty sign-in setting as its flag and

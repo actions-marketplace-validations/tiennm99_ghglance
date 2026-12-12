@@ -15,9 +15,13 @@ start_of_week="${INPUT_START_OF_WEEK:-sunday}"
 top_repos="${INPUT_TOP_REPOS:-0}"
 commits_per_repo="${INPUT_COMMITS_PER_REPO:-500}"
 timeout="${INPUT_TIMEOUT:-30m}"
+strict="${INPUT_STRICT:-false}"
+author_date="${INPUT_AUTHOR_DATE:-false}"
 include_forks="${INPUT_INCLUDE_FORKS:-true}"
 include_private="${INPUT_INCLUDE_PRIVATE:-true}"
 include_org_repos="${INPUT_INCLUDE_ORG_REPOS:-false}"
+# No colon: an explicitly empty input means "only the user", not the default.
+own_owners="${INPUT_OWN_OWNERS-@orgs}"
 commit_changes="${INPUT_COMMIT_CHANGES:-false}"
 commit_message="${INPUT_COMMIT_MESSAGE:-chore: update ghglance cards}"
 commit_branch="${INPUT_COMMIT_BRANCH:-}"
@@ -42,9 +46,12 @@ ghglance \
   -top-repos "$top_repos" \
   -commits-per-repo "$commits_per_repo" \
   -timeout "$timeout" \
+  -strict="$strict" \
+  -author-date="$author_date" \
   -include-forks="$include_forks" \
   -include-private="$include_private" \
-  -include-org-repos="$include_org_repos"
+  -include-org-repos="$include_org_repos" \
+  -own-owners "$own_owners"
 
 if [ "$commit_changes" = "true" ]; then
   workspace="${GITHUB_WORKSPACE:-/github/workspace}"

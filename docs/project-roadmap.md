@@ -10,7 +10,6 @@ Fix the Markdown-blog misattribution case (and any repo where linguist's byte vi
 
 - **Approach**: `GET /repos/{owner}/{repo}/commits/{sha}` per commit → classify each file with `go-enry`. Weight by `additions + deletions`.
 - **Cost**: ~1 REST call per commit. At current defaults (30 seed repos × 500 commits = 15 000 commits worst case) this is heavy; opt-in flag, schedule weekly not daily.
-- **Research**: `plans/reports/researcher-260418-2001-accurate-language-stats.md`.
 - **Status**: designed, not implemented.
 
 ### Partial bare clone for lifetime language stats (`-deep`)
@@ -44,5 +43,4 @@ Catch work in org repos where the user is a collaborator rather than owner.
 | Markdown/prose excluded from byte counts | Linguist's default — we defer to it |
 | No hosted service, no card-by-URL or embeddable image API | Cards are committed by the Action or written by the CLI; the optional `-serve` web UI is for viewing only and inlines cards as `data:` URIs, so no route serves a card to link or embed |
 | No WakaTime integration | Other tools already cover this (`athul/waka-readme`, `anmol098/waka-readme-stats`) |
-| No 7×24 heatmap variant of productive time | 24-hour bar chart matches the reference project |
 | Hard 340 px card width | Matches github-profile-summary-cards; customising would cascade through every chart's geometry |

@@ -10,15 +10,17 @@ import (
 // CollectConfig tunes Collect beyond the repo filters in FetchOptions.
 type CollectConfig struct {
 	Options FetchOptions
-	// Location buckets commit timestamps for the productive-time cards and
-	// names the UTC offset in their titles. Nil means UTC.
+	// Location buckets commit timestamps for the punch card and names the
+	// UTC offset in its title. Nil means UTC.
 	Location *time.Location
-	// WeekStart is the first heatmap row and weekday bar.
+	// WeekStart is the first heatmap and punch-card row, and the first day
+	// of a week for the best-week record.
 	WeekStart time.Weekday
-	// TopRepos caps the seed repos probed for commit history, keeping the
-	// most recently active ones (0 = unlimited).
+	// TopRepos caps the seed repos probed for last-year commit history,
+	// keeping the most recently active ones (0 = unlimited).
 	TopRepos int
-	// CommitsPerRepo caps commits sampled per seed repo (0 = every commit).
+	// CommitsPerRepo caps last-year commits sampled per seed repo (0 = every
+	// commit).
 	CommitsPerRepo int
 	// Warnf reports non-fatal fetch failures; partial data still renders.
 	// Nil discards them.
@@ -26,10 +28,21 @@ type CollectConfig struct {
 	// Strict turns those stage failures into an error, for callers that
 	// would rather keep an older complete result than publish a partial one.
 	Strict bool
+	// StrictCardStages extends Strict to the stages that feed one card each
+	// (top commit repos, outside PRs), which otherwise only warn. The CLI
+	// sets it with Strict, so a run never publishes any partial card; the
+	// web UI leaves it off.
+	StrictCardStages bool
+	// DateBy picks the commit timestamp the commit-based cards use.
+	DateBy CommitDate
+	// OwnOwners decides which owners the outside-PRs card leaves out besides
+	// the login. The zero value leaves out the login alone.
+	OwnOwners OwnOwners
 }
 
 // Collect runs the full fetch sequence every card needs: FetchProfile, then
-// FetchContributionsAllTime (which yields the seed repos), then
+// FetchOrgVisibility, FetchTopCommitRepos and FetchOutsidePRs, then FetchContributionsAllTime
+// (which yields the seed repos active in the last year), then
 // FetchProductive over those seeds. Only the profile fetch is fatal unless
 // cfg.Strict is set; otherwise the later stages warn and leave their
 // aggregates partially filled. Notices raised inside the fetchers (rate-limit
@@ -55,11 +68,37 @@ func Collect(ctx context.Context, c *Client, login string, cfg CollectConfig) (*
 	profile.UTCOffsetLabel = UTCOffsetLabel(loc)
 	profile.WeekStart = cfg.WeekStart
 
+	// Org visibility decides which repo names the list cards may print, and
+	// its membership list feeds the outside-PRs exclusions. It never fails:
+	// a lookup failure warns and masks more, not less.
+	c.FetchOrgVisibility(ctx, profile)
+
+	// The two cheap card-only stages run before the long commit probing, so a
+	// run that hits the deadline there still has them. They warn even under
+	// Strict: each feeds one card, and a search hiccup should not fail a
+	// whole generation, unless StrictCardStages asks for that too.
+	if err := c.FetchTopCommitRepos(ctx, profile, cfg.Options); err != nil {
+		if cfg.Strict && cfg.StrictCardStages {
+			return nil, fmt.Errorf("fetch top commit repos: %w", err)
+		}
+		warnf("top-commit-repos fetch: %v", err)
+	}
+	if err := c.FetchOutsidePRs(ctx, profile, cfg.OwnOwners, c.clock()); err != nil {
+		if cfg.Strict && cfg.StrictCardStages {
+			return nil, fmt.Errorf("fetch outside PRs: %w", err)
+		}
+		warnf("outside-PRs fetch: %v", err)
+	}
+
 	// Year-loop fetch populates SeedRepos from commitContributionsByRepository
 	// plus the all-time contribution calendar; must precede FetchProductive so
-	// commit-history probes land on repos where the user actually committed.
+	// commit-history probes land on repos where the user committed in the
+	// last year.
 	if len(profile.ContributionYears) > 0 {
-		if err := c.FetchContributionsAllTime(ctx, profile, cfg.Options); err != nil {
+		// Old years go calendar-only unless the seed list is capped: there
+		// the order of tied seeds, which their repo lists set, decides which
+		// repos the cap keeps.
+		if err := c.fetchContributionsAllTime(ctx, profile, cfg.Options, cfg.TopRepos <= 0); err != nil {
 			if cfg.Strict {
 				return nil, fmt.Errorf("fetch all-time contributions: %w", err)
 			}
@@ -72,13 +111,14 @@ func Collect(ctx context.Context, c *Client, login string, cfg CollectConfig) (*
 		if cfg.TopRepos > 0 && len(repos) > cfg.TopRepos {
 			repos = repos[:cfg.TopRepos]
 		}
-		if err := c.FetchProductive(ctx, profile, repos, loc, cfg.CommitsPerRepo); err != nil {
+		if err := c.FetchProductive(ctx, profile, repos, loc, cfg.CommitsPerRepo, cfg.DateBy); err != nil {
 			if cfg.Strict {
 				return nil, fmt.Errorf("fetch commit history: %w", err)
 			}
-			warnf("productive-time + commits-per-language fetch: %v", err)
+			warnf("commit history fetch: %v", err)
 		}
 	}
+
 	return profile, nil
 }
 
@@ -127,9 +167,8 @@ func scopesIncludeRepo(scopes string) bool {
 
 // UTCOffsetLabel formats the location's current offset from UTC compactly:
 //
-//	integer hours  → "UTC+7"    (no ".00" padding — 3 chars shorter than
-//	                             the old "UTC+7.00" format, keeps the
-//	                             productive-time title at 15 px)
+//	integer hours  → "UTC+7"    (no ".00" padding, so the punch-card
+//	                             title keeps its full 15 px)
 //	half-hour zone → "UTC+5:30" (India)
 //	quarter-hour   → "UTC+5:45" (Nepal)
 //	negative zone  → "UTC-3"    / "UTC-3:30"

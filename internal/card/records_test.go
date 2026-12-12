@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
 )
 
 // dayAt is a tiny helper so fixtures stay readable.
@@ -84,71 +84,21 @@ func TestPeakMonth(t *testing.T) {
 	}
 }
 
-func TestFirstActiveDay(t *testing.T) {
-	cases := []struct {
-		name string
-		days []github.DailyContribution
-		want time.Time
-	}{
-		{"empty", nil, time.Time{}},
-		{"all zero", []github.DailyContribution{dayAt(2025, 1, 1, 0), dayAt(2025, 1, 2, 0)}, time.Time{}},
-		{"first nonzero", []github.DailyContribution{dayAt(2025, 1, 1, 0), dayAt(2025, 1, 2, 3), dayAt(2025, 1, 3, 7)}, time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := firstActiveDay(c.days)
-			if !got.Equal(c.want) {
-				t.Errorf("firstActiveDay = %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
-func TestActiveDaysCount(t *testing.T) {
+func TestPeakWeek(t *testing.T) {
 	days := []github.DailyContribution{
-		dayAt(2025, 1, 1, 0),
-		dayAt(2025, 1, 2, 1),
-		dayAt(2025, 1, 3, 0),
-		dayAt(2025, 1, 4, 99),
+		dayAt(2026, 4, 5, 3),  // Sunday
+		dayAt(2026, 4, 6, 4),  // Monday
+		dayAt(2026, 4, 7, 5),  // Tuesday
+		dayAt(2026, 4, 13, 8), // next Monday
 	}
-	if got := activeDaysCount(days); got != 2 {
-		t.Errorf("activeDaysCount = %d, want 2", got)
+	if n, d := peakWeek(days, time.Monday); n != 9 || !d.Equal(time.Date(2026, 4, 6, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("monday weeks: got %d from %s, want 9 from 2026-04-06", n, d.Format("2006-01-02"))
 	}
-	if got := activeDaysCount(nil); got != 0 {
-		t.Errorf("activeDaysCount(nil) = %d, want 0", got)
+	if n, d := peakWeek(days, time.Sunday); n != 12 || !d.Equal(time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("sunday weeks: got %d from %s, want 12 from 2026-04-05", n, d.Format("2006-01-02"))
 	}
-}
-
-func TestAccountAgeYears(t *testing.T) {
-	now := time.Date(2026, 5, 9, 0, 0, 0, 0, time.UTC)
-	cases := []struct {
-		name      string
-		createdAt time.Time
-		want      float64 // tolerance 0.05
-	}{
-		{"zero", time.Time{}, 0},
-		{"future", now.Add(48 * time.Hour), 0},
-		{"two years prior", time.Date(2024, 5, 9, 0, 0, 0, 0, time.UTC), 2.0},
-		{"~8.7 years", time.Date(2017, 9, 1, 0, 0, 0, 0, time.UTC), 8.7},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := accountAgeYears(c.createdAt, now)
-			diff := got - c.want
-			if diff < -0.05 || diff > 0.05 {
-				t.Errorf("accountAgeYears = %.3f, want ~%.2f", got, c.want)
-			}
-		})
-	}
-}
-
-func TestLanguagesUsed(t *testing.T) {
-	if got := languagesUsed(nil); got != 0 {
-		t.Errorf("languagesUsed(nil) = %d, want 0", got)
-	}
-	stats := []github.LangStat{{Name: "Go"}, {Name: "TypeScript"}, {Name: "Python"}}
-	if got := languagesUsed(stats); got != 3 {
-		t.Errorf("languagesUsed = %d, want 3", got)
+	if n, d := peakWeek(nil, time.Sunday); n != 0 || !d.IsZero() {
+		t.Errorf("empty: got %d, %v", n, d)
 	}
 }
 
@@ -162,7 +112,6 @@ func TestRecordsCardSVG(t *testing.T) {
 			dayAt(2026, 4, 18, 88),
 			dayAt(2026, 5, 1, 13),
 		},
-		CommitsByLanguageAllTime: []github.LangStat{{Name: "Go"}, {Name: "Rust"}},
 	}
 
 	svg, err := recordsCard{}.SVG(p, th)
@@ -172,17 +121,20 @@ func TestRecordsCardSVG(t *testing.T) {
 	out := string(svg)
 
 	mustContain := []string{
-		"Records (all time)",
-		"Best day", "88 on 2026-04-18",
-		"Best month", "in Apr 2026",
-		"First contribution", "2017-09-05",
-		"Active days",
-		"On GitHub",
-		"Languages used",
+		"Contribution Records",
+		"Best day", ">Apr 18, 2026</tspan>", ">88</tspan>",
+		"Best month", ">Apr 2026</tspan>",
+		"Best week", ">week of Apr 12, 2026</tspan>",
 	}
 	for _, s := range mustContain {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %q in SVG", s)
+		}
+	}
+	// Rows other cards already show must stay off.
+	for _, gone := range []string{"Busiest year", "First contribution", "Most-committed repo"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("records card still prints %q", gone)
 		}
 	}
 }
@@ -194,13 +146,38 @@ func TestRecordsCardEmptyProfile(t *testing.T) {
 		t.Fatalf("empty SVG err: %v", err)
 	}
 	out := string(svg)
-	// All six labels still present; values fall back to em-dash.
-	for _, label := range []string{"Best day", "Best month", "First contribution", "Active days", "On GitHub", "Languages used"} {
+	// All three labels still present; values fall back to em-dash.
+	for _, label := range []string{"Best day", "Best week", "Best month"} {
 		if !strings.Contains(out, label) {
 			t.Errorf("empty profile missing label %q", label)
 		}
 	}
 	if !strings.Contains(out, "—") {
 		t.Error("empty profile should emit em-dash placeholder")
+	}
+}
+
+// TestRecordsRowsFitBesideLabels guards the end-anchored note and value,
+// which TestCardsFitFrame cannot measure because the <text> holds tspans: at
+// the 0.6 em estimate, even a 10-digit count and its note must start right of
+// the longest label, the week note dropping its prefix to make room.
+func TestRecordsRowsFitBesideLabels(t *testing.T) {
+	var days []github.DailyContribution
+	start := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 7; i++ {
+		days = append(days, github.DailyContribution{Date: start.AddDate(0, 0, i), Count: 300_000_000})
+	}
+	rows := buildRecordRows(&github.Profile{DailyContributionsAllTime: days, WeekStart: time.Monday})
+	for _, r := range rows {
+		if !recordFits(r) {
+			t.Errorf("%s: note %q and value %q overlap the label", r.label, r.note, r.value)
+		}
+	}
+	if rows[1].note != "Sep 28, 2026" {
+		t.Errorf("week note = %q, want the short form for a 10-digit count", rows[1].note)
+	}
+	small := buildRecordRows(&github.Profile{DailyContributionsAllTime: days[:1], WeekStart: time.Monday})
+	if small[1].note != "week of Sep 28, 2026" {
+		t.Errorf("week note = %q, want the full form", small[1].note)
 	}
 }

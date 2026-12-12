@@ -3,11 +3,12 @@ package card
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
 )
 
 type contributionsHeatmapCard struct{}
@@ -24,8 +25,9 @@ func (contributionsHeatmapCard) SVG(p *github.Profile, t theme.Theme) ([]byte, e
 // halves lets each half be 27 weeks wide at 8×8 cells — 4× the cell area
 // and distinctly more readable, while the year still reads top-to-bottom
 // left-to-right. Cell color mixes theme.Background with theme.Accent in
-// four intensity buckets scaled to the busiest day, so every palette
-// inherits a usable heatmap.
+// four intensity buckets split at the quartiles of the active days, as
+// GitHub's own calendar does, so every palette inherits a usable heatmap and
+// one outlier day cannot wash the rest of the year into the lowest shade.
 // weekStart controls which weekday sits on row 0 (default time.Sunday).
 func renderHeatmap(title string, days []github.DailyContribution, weekStart time.Weekday, t theme.Theme) []byte {
 	const (
@@ -34,7 +36,7 @@ func renderHeatmap(title string, days []github.DailyContribution, weekStart time
 		cellSize = 8
 		cellGap  = 1
 		leftPad  = 30
-		topPadA  = 45 // top half origin (month labels land at topPadA - 4)
+		topPadA  = 52 // top half origin; month labels at topPadA - 4 clear the title
 		halfGap  = 13 // vertical space between the two halves
 	)
 	halfH := 7*(cellSize+cellGap) - cellGap // 7 rows of cells occupy this many px
@@ -44,8 +46,7 @@ func renderHeatmap(title string, days []github.DailyContribution, weekStart time
 	b.WriteString(header(width, height, t.Background, t.Stroke, t.StrokeOpacity, t.Title, title))
 
 	if len(days) == 0 {
-		fmt.Fprintf(&b, `
-  <text x="25" y="100" font-size="13" fill="%s">No contribution data available.</text>`, t.Muted)
+		writeEmpty(&b, "No contribution data available.", t)
 		b.WriteString(footer)
 		return []byte(b.String())
 	}
@@ -53,7 +54,7 @@ func renderHeatmap(title string, days []github.DailyContribution, weekStart time
 	cells := padToWeekGrid(days, weekStart)
 	weeks := len(cells) / 7
 
-	maxCount := maxDailyCount(cells)
+	limits := quartileLimits(cells)
 	ramp := heatmapRamp(t)
 
 	// Split the year at the week boundary nearest the middle — the top half
@@ -69,8 +70,9 @@ func renderHeatmap(title string, days []github.DailyContribution, weekStart time
 	}
 
 	for _, h := range halves {
-		renderHeatmapHalf(&b, cells, h.startWeek, h.endWeek, h.topPad, leftPad, cellSize, cellGap, ramp, maxCount, weekStart, t)
+		renderHeatmapHalf(&b, cells, h.startWeek, h.endWeek, h.topPad, leftPad, cellSize, cellGap, ramp, limits, weekStart, t)
 	}
+	writeHeatmapTotal(&b, days, topPadA+halfH, t)
 
 	b.WriteString(footer)
 	return []byte(b.String())
@@ -80,7 +82,7 @@ func renderHeatmap(title string, days []github.DailyContribution, weekStart time
 // left, month labels above, and the 7×(endWeek-startWeek) grid itself.
 // Labels are printed on odd rows (1, 3, 5) so the 3-per-column cadence
 // matches GitHub's own calendar regardless of which weekday starts the week.
-func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, startWeek, endWeek, topPad, leftPad, cellSize, cellGap int, ramp [5]string, maxCount int, weekStart time.Weekday, t theme.Theme) {
+func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, startWeek, endWeek, topPad, leftPad, cellSize, cellGap int, ramp [5]string, limits [3]int, weekStart time.Weekday, t theme.Theme) {
 	for i := 0; i < 7; i++ {
 		if i%2 == 0 {
 			continue
@@ -119,7 +121,7 @@ func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, sta
 			if cell.Date.IsZero() {
 				continue
 			}
-			fill := ramp[bucketFor(cell.Count, maxCount)]
+			fill := ramp[bucketFor(cell.Count, limits)]
 			x := leftPad + (w-startWeek)*(cellSize+cellGap)
 			y := topPad + d*(cellSize+cellGap)
 			fmt.Fprintf(b, `
@@ -128,6 +130,23 @@ func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, sta
 				cell.Date.Format("2006-01-02"), cell.Count)
 		}
 	}
+}
+
+// writeHeatmapTotal prints the window's contribution sum in the gutter right
+// of the grid, which ends at x=272 even for a 54-week grid (27 weeks per
+// half), so a right-anchored value at x=330 has 58 px: a compactInt value is
+// at most 4 characters, 48 px at 20 px. The caption sits at baseY, level with
+// the bottom of the top half.
+func writeHeatmapTotal(b *strings.Builder, days []github.DailyContribution, baseY int, t theme.Theme) {
+	total := 0
+	for _, d := range days {
+		total += d.Count
+	}
+	fmt.Fprintf(b, `
+  <text x="330" y="%d" font-size="20" font-weight="700" fill="%s" text-anchor="end">%s</text>
+  <text x="330" y="%d" font-size="%d" fill="%s" text-anchor="end">total</text>`,
+		baseY-14, t.Accent, compactInt(total),
+		baseY, fontAxis, t.Text)
 }
 
 // padToWeekGrid prepends zero-date slots so the returned slice is a clean
@@ -149,15 +168,17 @@ func padToWeekGrid(days []github.DailyContribution, weekStart time.Weekday) []gi
 }
 
 // weekdayShort is the 3-letter weekday name at index = int(time.Weekday).
-// Shared by the heatmap row labels and the productive-weekday bars so the
-// two cards agree on spelling.
+// Shared by the heatmap and punch-card row labels so the two cards agree on
+// spelling.
 var weekdayShort = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 
-// heatmapRamp returns the five cell colors, from an empty day (bucket 0, the
-// card background) to the busiest day (bucket 4, the accent).
+// heatmapRamp returns the five cell colors, from an empty day (bucket 0, a
+// faint accent tint) to the busiest day (bucket 4, the accent). Bucket 0 is
+// tinted rather than the bare background so zero days still draw a cell and
+// the calendar has no holes.
 func heatmapRamp(t theme.Theme) [5]string {
 	return [5]string{
-		mixHex(t.Background, t.Accent, 0.00),
+		mixHex(t.Background, t.Accent, 0.12),
 		mixHex(t.Background, t.Accent, 0.25),
 		mixHex(t.Background, t.Accent, 0.50),
 		mixHex(t.Background, t.Accent, 0.75),
@@ -165,23 +186,44 @@ func heatmapRamp(t theme.Theme) [5]string {
 	}
 }
 
-// maxDailyCount returns the busiest day's contribution count.
-func maxDailyCount(cells []github.DailyContribution) int {
-	m := 0
+// quartileLimits returns the upper bounds of ramp buckets 1 to 3: the 25th,
+// 50th and 75th percentile of the active days' counts. Days above the third
+// bound land in bucket 4.
+func quartileLimits(cells []github.DailyContribution) [3]int {
+	var active []int
 	for _, c := range cells {
-		m = max(m, c.Count)
+		if c.Count > 0 {
+			active = append(active, c.Count)
+		}
 	}
-	return m
+	var out [3]int
+	if len(active) == 0 {
+		return out
+	}
+	sort.Ints(active)
+	for i := range out {
+		out[i] = active[(len(active)-1)*(i+1)/4]
+	}
+	return out
 }
 
 // bucketFor maps a day's count to a ramp index: 0 for no contributions,
-// otherwise ceil(4*count/maxCount), so the busiest day always gets the full
-// accent and any active day gets at least bucket 1.
-func bucketFor(count, maxCount int) int {
-	if count <= 0 || maxCount <= 0 {
+// otherwise the first quartile bucket whose bound holds it, so any active
+// day gets at least bucket 1. The busiest count always gets the full accent,
+// even when ties collapse the quartiles (one commit every active day).
+func bucketFor(count int, limits [3]int) int {
+	if count <= 0 {
 		return 0
 	}
-	return min(4, (4*count+maxCount-1)/maxCount)
+	if count >= limits[2] && limits[0] == limits[2] {
+		return 4
+	}
+	for i, l := range limits {
+		if count <= l {
+			return i + 1
+		}
+	}
+	return 4
 }
 
 // mixHex blends two "#rrggbb" or "#rrggbbaa" colors at the given ratio

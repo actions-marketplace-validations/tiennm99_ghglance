@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tiennm99/ghglance/internal/github"
-	"github.com/tiennm99/ghglance/internal/theme"
+	"github.com/tiennm99/ghglance/v2/internal/github"
+	"github.com/tiennm99/ghglance/v2/internal/theme"
 )
 
 type statsCard struct{}
@@ -24,20 +24,19 @@ func (statsCard) SVG(p *github.Profile, t theme.Theme) ([]byte, error) {
 		width    = 340
 		height   = 200
 		rowX     = 20
-		rowY0    = 55
+		rowY0    = 68 // centres six rows under the title; matches profile-details, its row-1 neighbour
 		rowDY    = 20
 		iconSize = 12
 		valueX   = 320 // right-aligned x anchor
 	)
 
 	rows := []statRow{
-		{iconStar, "Total Stars", formatInt(p.TotalStars)},
-		{iconCommit, "Total Commits (all time)", formatInt(p.TotalCommitsAllTime)},
-		{iconCommit, "Total Commits (last year)", formatInt(p.TotalCommits)},
-		{iconPR, "Total PRs", formatInt(p.TotalPRs)},
-		{iconIssue, "Total Issues", formatInt(p.TotalIssues)},
-		{iconReview, "PR Reviews (last year)", formatInt(p.TotalReviews)},
-		{iconRepos, "Contributed to", formatInt(p.TotalContributedTo)},
+		{iconCommit, "Commits (all time)", formatInt(p.TotalCommitsAllTime)},
+		{iconCommit, "Commits (last year)", formatInt(p.TotalCommits)},
+		{iconPR, "PRs", formatInt(p.TotalPRs)},
+		{iconReview, "PR reviews (last year)", formatInt(p.TotalReviews)},
+		{iconIssue, "Issues", formatInt(p.TotalIssues)},
+		{iconStar, "Stars", formatInt(p.TotalStars)},
 	}
 
 	var b strings.Builder

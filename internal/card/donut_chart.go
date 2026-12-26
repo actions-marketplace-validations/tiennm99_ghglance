@@ -5,32 +5,31 @@ import (
 	"math"
 	"strings"
 
-	"github.com/tiennm99/ghglance/v2/internal/github"
-	"github.com/tiennm99/ghglance/v2/internal/theme"
+	"github.com/tiennm99/ghglance/v4/internal/github"
+	"github.com/tiennm99/ghglance/v4/internal/theme"
 )
 
 // renderDonutCard draws a donut chart with a left-side legend. Shared by the
 // languages-by-size and most-commit-language cards. Up to topN slices are
-// shown; smaller slices are grouped into "Other".
-func renderDonutCard(title string, stats []github.LangStat, t theme.Theme) []byte {
+// shown; smaller slices are grouped into "Other". hole is the total printed in
+// the middle of the ring.
+func renderDonutCard(title, note string, stats []github.LangStat, hole donutHole, t theme.Theme) []byte {
 	const (
-		width    = 340
-		height   = 200
-		topN     = 7
-		cx       = 250  // donut centre x
-		cy       = 110  // donut centre y
-		outerR   = 55.0 // donut outer radius
-		innerR   = 30.0 // donut hole
-		legendX  = 20
-		legendY0 = 55
-		legendDY = 20
-		swatchSz = 10
+		topN       = 7
+		cx         = 255  // donut centre x
+		cy         = 111  // donut centre y, level with the legend's middle
+		outerR     = 57.0 // donut outer radius
+		innerR     = 39.0 // donut hole, wide enough for 4 headline characters
+		legendX    = cardInset
+		legendY0   = 55
+		legendDY   = 20
+		legendPctX = 175 // right edge of the percentage column
 	)
 
 	stats = collapseOther(stats, topN, t.Muted)
 
 	var b strings.Builder
-	b.WriteString(header(width, height, t.Background, t.Stroke, t.StrokeOpacity, t.Title, title))
+	b.WriteString(header(t, title, note))
 
 	if len(stats) == 0 {
 		writeEmpty(&b, "No data available.", t)
@@ -48,24 +47,21 @@ func renderDonutCard(title string, stats []github.LangStat, t theme.Theme) []byt
 		pct := 100 * float64(s.Value) / float64(total)
 		y := legendY0 + i*legendDY
 		fmt.Fprintf(&b, `
-  <rect x="%d" y="%d" width="%d" height="%d" fill="%s" stroke="%s" stroke-width="1"/>
-  <text x="%d" y="%d" font-size="%d" fill="%s">%s %s</text>`,
-			legendX, y-swatchSz+2, swatchSz, swatchSz,
-			colorOrAccent(s.Color, t.Accent), t.Background,
-			legendX+swatchSz+6, y, fontLabel, t.Text,
-			escapeXML(s.Name), pctLabel(pct))
+  <circle cx="%d" cy="%d" r="4" fill="%s"/>
+  <text x="%d" y="%d" font-size="%d" fill="%s">%s</text>
+  <text x="%d" y="%d" font-size="%d" font-weight="600" fill="%s" text-anchor="end">%s</text>`,
+			legendX+4, y-4, colorOrAccent(s.Color, t.Accent),
+			legendX+14, y, fontBody, t.Text, escapeXML(truncate(s.Name, 14)),
+			legendPctX, y, fontBody, t.Text, pctLabel(pct))
 	}
 
-	// Donut slices. Single-slice case renders as concentric circles because
-	// an SVG arc from P back to P draws nothing — a full ring needs a
-	// different primitive.
+	// Donut slices. The single-slice case is a stroked circle because an SVG
+	// arc from P back to P draws nothing.
 	if len(stats) == 1 {
 		s := stats[0]
 		fmt.Fprintf(&b, `
-  <circle cx="%d" cy="%d" r="%.2f" fill="%s" stroke="%s" stroke-width="1.5"/>
-  <circle cx="%d" cy="%d" r="%.2f" fill="%s"/>`,
-			cx, cy, outerR, colorOrAccent(s.Color, t.Accent), t.Background,
-			cx, cy, innerR, t.Background)
+  <circle cx="%d" cy="%d" r="%.2f" fill="none" stroke="%s" stroke-width="%.2f"/>`,
+			cx, cy, (outerR+innerR)/2, colorOrAccent(s.Color, t.Accent), outerR-innerR)
 	} else {
 		start := -math.Pi / 2 // 12 o'clock start
 		for _, s := range stats {
@@ -88,8 +84,23 @@ func renderDonutCard(title string, stats []github.LangStat, t theme.Theme) []byt
 		}
 	}
 
+	if hole.value != "" {
+		fmt.Fprintf(&b, `
+  <text x="%d" y="%d" font-size="%d" font-weight="700" fill="%s" text-anchor="middle">%s</text>
+  <text x="%d" y="%d" font-size="%d" fill="%s" text-anchor="middle">%s</text>`,
+			cx, cy+6, fontHero, t.Accent, escapeXML(hole.value),
+			cx, cy+20, fontNote, t.Text, escapeXML(hole.unit))
+	}
+
 	b.WriteString(footer)
 	return []byte(b.String())
+}
+
+// donutHole is the total behind a donut's percentages: a headline value of
+// at most 4 characters and its unit. The zero value leaves the hole empty.
+type donutHole struct {
+	value string
+	unit  string
 }
 
 // polar returns the cartesian coordinate at (r, angle) around (cx, cy).

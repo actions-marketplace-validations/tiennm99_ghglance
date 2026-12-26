@@ -13,8 +13,9 @@ import (
 type contributionYearGQL struct {
 	User *struct {
 		ContributionsCollection struct {
-			TotalCommitContributions int `json:"totalCommitContributions"`
-			ContributionCalendar     struct {
+			TotalCommitContributions            int `json:"totalCommitContributions"`
+			TotalPullRequestReviewContributions int `json:"totalPullRequestReviewContributions"`
+			ContributionCalendar                struct {
 				Weeks []struct {
 					ContributionDays []struct {
 						ContributionCount int    `json:"contributionCount"`
@@ -65,6 +66,7 @@ func contributionWindows(year int, now time.Time) [][2]time.Time {
 //
 //   - Days → p.DailyContributionsAllTime
 //   - Commit count → p.TotalCommitsAllTime
+//   - Review count → p.TotalReviewsAllTime
 //   - Repos the user committed in → p.SeedRepos (deduplicated by owner/name,
 //     most recently active first, and, once every window has come back, only
 //     those whose latest window ends within the last year: commit probing
@@ -83,9 +85,9 @@ func (c *Client) FetchContributionsAllTime(ctx context.Context, p *Profile, opts
 // with calendarOnlyOld, the years that end before the last-year cutoff are
 // read calendar-only, several to a request (see fetchOldYearCalendars).
 // Their repo lists could only add seeds that the cutoff then drops, so the
-// kept seeds and every card stay the same; only the order of seeds that tie
-// on recency can change, which matters only when the caller caps the seed
-// list, so Collect asks for the shortcut only when it does not.
+// kept seeds and every card stay the same. Collect always takes it; the
+// exported FetchContributionsAllTime keeps the one-request-per-window path as
+// the reference the differential tests compare against.
 func (c *Client) fetchContributionsAllTime(ctx context.Context, p *Profile, opts FetchOptions, calendarOnlyOld bool) error {
 	years := append([]int(nil), p.ContributionYears...)
 	sort.Ints(years) // ascending so the concatenated series is oldest→newest
@@ -130,7 +132,7 @@ func (c *Client) fetchContributionsAllTime(ctx context.Context, p *Profile, opts
 			// The quarter came back at the ceiling, so its repo list is
 			// truncated. Re-ask month by month to recover the tail. Only the
 			// repo lists are merged — the quarter already contributed its
-			// days and commit totals, and folding them again would
+			// days, commit and review totals, and folding them again would
 			// double-count.
 			for _, m := range monthWindows(w[0], w[1]) {
 				if _, err := fetch(m[0], m[1], false); err != nil {
@@ -166,6 +168,7 @@ func (c *Client) fetchContributionsAllTime(ctx context.Context, p *Profile, opts
 			continue
 		}
 		p.TotalCommitsAllTime += yc.total
+		p.TotalReviewsAllTime += yc.reviews
 		p.DailyContributionsAllTime = append(p.DailyContributionsAllTime, yc.days...)
 	}
 	for _, y := range years[len(old):] {
@@ -250,6 +253,7 @@ func (c *Client) fetchContributionWindow(
 	cc := resp.User.ContributionsCollection
 	if foldCalendar {
 		p.TotalCommitsAllTime += cc.TotalCommitContributions
+		p.TotalReviewsAllTime += cc.TotalPullRequestReviewContributions
 		for _, w := range cc.ContributionCalendar.Weeks {
 			for _, d := range w.ContributionDays {
 				t, err := time.Parse("2006-01-02", d.Date)

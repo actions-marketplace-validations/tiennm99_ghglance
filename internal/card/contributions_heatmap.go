@@ -2,13 +2,12 @@ package card
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/tiennm99/ghglance/v2/internal/github"
-	"github.com/tiennm99/ghglance/v2/internal/theme"
+	"github.com/tiennm99/ghglance/v4/internal/github"
+	"github.com/tiennm99/ghglance/v4/internal/theme"
 )
 
 type contributionsHeatmapCard struct{}
@@ -16,7 +15,7 @@ type contributionsHeatmapCard struct{}
 func (contributionsHeatmapCard) Filename() string { return "contributions-heatmap.svg" }
 
 func (contributionsHeatmapCard) SVG(p *github.Profile, t theme.Theme) ([]byte, error) {
-	return renderHeatmap("Contributions (last year)", p.DailyContributions, p.WeekStart, t), nil
+	return renderHeatmap("Contributions", p.DailyContributions, p.WeekStart, t), nil
 }
 
 // renderHeatmap draws the 53-week contribution calendar as two stacked
@@ -31,19 +30,21 @@ func (contributionsHeatmapCard) SVG(p *github.Profile, t theme.Theme) ([]byte, e
 // weekStart controls which weekday sits on row 0 (default time.Sunday).
 func renderHeatmap(title string, days []github.DailyContribution, weekStart time.Weekday, t theme.Theme) []byte {
 	const (
-		width    = 340
-		height   = 200
 		cellSize = 8
 		cellGap  = 1
-		leftPad  = 30
+		leftPad  = 60 // centres weekday labels plus 27 weeks of cells
 		topPadA  = 52 // top half origin; month labels at topPadA - 4 clear the title
 		halfGap  = 13 // vertical space between the two halves
 	)
 	halfH := 7*(cellSize+cellGap) - cellGap // 7 rows of cells occupy this many px
 	topPadB := topPadA + halfH + halfGap
 
+	total := 0
+	for _, d := range days {
+		total += d.Count
+	}
 	var b strings.Builder
-	b.WriteString(header(width, height, t.Background, t.Stroke, t.StrokeOpacity, t.Title, title))
+	b.WriteString(header(t, title, formatInt(total)+" · last year"))
 
 	if len(days) == 0 {
 		writeEmpty(&b, "No contribution data available.", t)
@@ -72,7 +73,6 @@ func renderHeatmap(title string, days []github.DailyContribution, weekStart time
 	for _, h := range halves {
 		renderHeatmapHalf(&b, cells, h.startWeek, h.endWeek, h.topPad, leftPad, cellSize, cellGap, ramp, limits, weekStart, t)
 	}
-	writeHeatmapTotal(&b, days, topPadA+halfH, t)
 
 	b.WriteString(footer)
 	return []byte(b.String())
@@ -91,13 +91,13 @@ func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, sta
 		y := topPad + i*(cellSize+cellGap) + cellSize - 1
 		fmt.Fprintf(b, `
   <text x="%d" y="%d" font-size="%d" fill="%s" text-anchor="end">%s</text>`,
-			leftPad-4, y, fontAxis, t.Muted, label)
+			leftPad-4, y, fontNote, t.Muted, label)
 	}
 
 	// Month labels printed the first time each month's 1st-of-the-month day
 	// appears in a week column within this half. Labels that would land
 	// within ~20 px of the right edge are skipped.
-	monthLabelMaxX := 340 - 20
+	monthLabelMaxX := cardW - cardInset
 	lastMonth := time.Month(0)
 	for w := startWeek; w < endWeek; w++ {
 		first := cells[w*7].Date
@@ -111,7 +111,7 @@ func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, sta
 		}
 		fmt.Fprintf(b, `
   <text x="%d" y="%d" font-size="%d" fill="%s">%s</text>`,
-			x, topPad-4, fontAxis, t.Muted, first.Month().String()[:3])
+			x, topPad-4, fontNote, t.Muted, first.Month().String()[:3])
 	}
 
 	// Cells for this half.
@@ -130,23 +130,6 @@ func renderHeatmapHalf(b *strings.Builder, cells []github.DailyContribution, sta
 				cell.Date.Format("2006-01-02"), cell.Count)
 		}
 	}
-}
-
-// writeHeatmapTotal prints the window's contribution sum in the gutter right
-// of the grid, which ends at x=272 even for a 54-week grid (27 weeks per
-// half), so a right-anchored value at x=330 has 58 px: a compactInt value is
-// at most 4 characters, 48 px at 20 px. The caption sits at baseY, level with
-// the bottom of the top half.
-func writeHeatmapTotal(b *strings.Builder, days []github.DailyContribution, baseY int, t theme.Theme) {
-	total := 0
-	for _, d := range days {
-		total += d.Count
-	}
-	fmt.Fprintf(b, `
-  <text x="330" y="%d" font-size="20" font-weight="700" fill="%s" text-anchor="end">%s</text>
-  <text x="330" y="%d" font-size="%d" fill="%s" text-anchor="end">total</text>`,
-		baseY-14, t.Accent, compactInt(total),
-		baseY, fontAxis, t.Text)
 }
 
 // padToWeekGrid prepends zero-date slots so the returned slice is a clean
@@ -187,13 +170,22 @@ func heatmapRamp(t theme.Theme) [5]string {
 }
 
 // quartileLimits returns the upper bounds of ramp buckets 1 to 3: the 25th,
-// 50th and 75th percentile of the active days' counts. Days above the third
-// bound land in bucket 4.
+// 50th and 75th percentile of the active days' counts, each kept below the
+// busiest count. Days above the third bound land in bucket 4.
 func quartileLimits(cells []github.DailyContribution) [3]int {
+	counts := make([]int, len(cells))
+	for i, c := range cells {
+		counts[i] = c.Count
+	}
+	return quartileLimitsInts(counts)
+}
+
+// quartileLimitsInts is quartileLimits over plain counts; zeros are left out.
+func quartileLimitsInts(counts []int) [3]int {
 	var active []int
-	for _, c := range cells {
-		if c.Count > 0 {
-			active = append(active, c.Count)
+	for _, n := range counts {
+		if n > 0 {
+			active = append(active, n)
 		}
 	}
 	var out [3]int
@@ -202,21 +194,19 @@ func quartileLimits(cells []github.DailyContribution) [3]int {
 	}
 	sort.Ints(active)
 	for i := range out {
-		out[i] = active[(len(active)-1)*(i+1)/4]
+		// Below the maximum, so counts tied at the top still reach bucket 4.
+		out[i] = min(active[(len(active)-1)*(i+1)/4], active[len(active)-1]-1)
 	}
 	return out
 }
 
 // bucketFor maps a day's count to a ramp index: 0 for no contributions,
 // otherwise the first quartile bucket whose bound holds it, so any active
-// day gets at least bucket 1. The busiest count always gets the full accent,
-// even when ties collapse the quartiles (one commit every active day).
+// day gets at least bucket 1. The busiest count is above every bound, so it
+// always gets the full accent, even when several days tie for it.
 func bucketFor(count int, limits [3]int) int {
 	if count <= 0 {
 		return 0
-	}
-	if count >= limits[2] && limits[0] == limits[2] {
-		return 4
 	}
 	for i, l := range limits {
 		if count <= l {
@@ -226,52 +216,16 @@ func bucketFor(count int, limits [3]int) int {
 	return 4
 }
 
-// mixHex blends two "#rrggbb" or "#rrggbbaa" colors at the given ratio
-// (0 returns a, 1 returns b). Opaque inputs blend channel by channel and
-// return "#rrggbb". When either input carries alpha, the blend runs on
-// premultiplied RGBA and returns "#rrggbbaa", so a transparent background
-// fades the accent in rather than blending from black, and a translucent
-// accent keeps its alpha. Unparseable inputs fall back to b so a
-// misconfigured theme still renders.
+// mixHex linearly interpolates two "#rrggbb" colors: 0 gives a, 1 gives b.
 func mixHex(a, b string, ratio float64) string {
-	ar, ag, ab, aa, ok := parseHex(a)
-	br, bg, bb, ba, okb := parseHex(b)
-	if !ok || !okb {
-		return b
-	}
-	if aa == 255 && ba == 255 {
-		r := int(float64(ar)*(1-ratio) + float64(br)*ratio)
-		g := int(float64(ag)*(1-ratio) + float64(bg)*ratio)
-		bl := int(float64(ab)*(1-ratio) + float64(bb)*ratio)
-		return fmt.Sprintf("#%02x%02x%02x", r, g, bl)
-	}
-	wa := float64(aa) / 255 * (1 - ratio)
-	wb := float64(ba) / 255 * ratio
-	alpha := wa + wb
-	if alpha == 0 {
-		return fmt.Sprintf("#%02x%02x%02x00", ar, ag, ab)
-	}
-	ch := func(x, y int) int {
-		return int(math.Round((float64(x)*wa + float64(y)*wb) / alpha))
-	}
-	return fmt.Sprintf("#%02x%02x%02x%02x",
-		ch(ar, br), ch(ag, bg), ch(ab, bb), int(math.Round(alpha*255)))
+	ar, ag, ab := parseHex(a)
+	br, bg, bb := parseHex(b)
+	ch := func(x, y int) int { return int(float64(x)*(1-ratio) + float64(y)*ratio) }
+	return fmt.Sprintf("#%02x%02x%02x", ch(ar, br), ch(ag, bg), ch(ab, bb))
 }
 
-// parseHex reads "#rrggbb" (alpha 255) or "#rrggbbaa".
-func parseHex(s string) (r, g, b, a int, ok bool) {
-	if (len(s) != 7 && len(s) != 9) || s[0] != '#' {
-		return 0, 0, 0, 0, false
-	}
-	a = 255
-	var err error
-	if len(s) == 9 {
-		_, err = fmt.Sscanf(s[1:], "%02x%02x%02x%02x", &r, &g, &b, &a)
-	} else {
-		_, err = fmt.Sscanf(s[1:], "%02x%02x%02x", &r, &g, &b)
-	}
-	if err != nil {
-		return 0, 0, 0, 0, false
-	}
-	return r, g, b, a, true
+// parseHex reads "#rrggbb", the one form a palette uses.
+func parseHex(s string) (r, g, b int) {
+	_, _ = fmt.Sscanf(s, "#%02x%02x%02x", &r, &g, &b)
+	return r, g, b
 }

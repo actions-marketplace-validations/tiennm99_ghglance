@@ -13,8 +13,7 @@ import (
 // member of, as far as the token can see.
 const OrgsToken = "@orgs"
 
-// DefaultOwnOwners is the own-owners setting the CLI, Action and web UI use
-// when the caller sets none.
+// DefaultOwnOwners is the own-owners setting the CLI and the Action use.
 const DefaultOwnOwners = OrgsToken
 
 // OwnOwners says which owners count as the user's own for the outside-PRs
@@ -61,7 +60,12 @@ type outsidePRsGQL struct {
 		} `json:"pageInfo"`
 		Nodes []struct {
 			Repository *struct {
-				NameWithOwner string `json:"nameWithOwner"`
+				NameWithOwner   string `json:"nameWithOwner"`
+				StargazerCount  int    `json:"stargazerCount"`
+				PrimaryLanguage *struct {
+					Name  string `json:"name"`
+					Color string `json:"color"`
+				} `json:"primaryLanguage"`
 			} `json:"repository"`
 		} `json:"nodes"`
 	} `json:"merged"`
@@ -145,7 +149,10 @@ func (c *Client) FetchOutsidePRs(ctx context.Context, p *Profile, own OwnOwners,
 			}
 			r := byRepo[n.Repository.NameWithOwner]
 			if r == nil {
-				r = &OutsideRepo{NameWithOwner: n.Repository.NameWithOwner}
+				r = &OutsideRepo{NameWithOwner: n.Repository.NameWithOwner, Stars: n.Repository.StargazerCount}
+				if l := n.Repository.PrimaryLanguage; l != nil {
+					r.PrimaryColor = l.Color
+				}
 				byRepo[r.NameWithOwner] = r
 			}
 			r.Merged++
@@ -153,25 +160,34 @@ func (c *Client) FetchOutsidePRs(ctx context.Context, p *Profile, own OwnOwners,
 		if !resp.Merged.PageInfo.HasNextPage {
 			break
 		}
-		if page == maxOutsidePages-1 {
-			c.warn("outside PRs: %d merged, the per-repo list covers the first %d", out.Merged, maxOutsidePages*100)
-			break
-		}
 		vars["after"] = resp.Merged.PageInfo.EndCursor
 		vars["counts"] = false
 	}
 
-	for _, r := range byRepo {
-		out.TopRepos = append(out.TopRepos, *r)
+	// Search ends at its 1,000th result and reports no next page there, so
+	// only the count tells that the list stops short.
+	if limit := maxOutsidePages * 100; out.Merged > limit {
+		c.warn("outside PRs: %d merged, the per-repo lists cover the newest %d", out.Merged, limit)
 	}
-	sort.Slice(out.TopRepos, func(i, j int) bool {
-		a, b := out.TopRepos[i], out.TopRepos[j]
+
+	out.TopRepos = sortedOutsideRepos(byRepo)
+	out.MergedRepoCount = len(out.TopRepos)
+	p.Outside = out
+	return nil
+}
+
+// sortedOutsideRepos lists the repos by merged PRs, most first, ties by name.
+func sortedOutsideRepos(byRepo map[string]*OutsideRepo) []OutsideRepo {
+	var out []OutsideRepo
+	for _, r := range byRepo {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
 		if a.Merged != b.Merged {
 			return a.Merged > b.Merged
 		}
 		return a.NameWithOwner < b.NameWithOwner
 	})
-	out.MergedRepoCount = len(out.TopRepos)
-	p.Outside = out
-	return nil
+	return out
 }

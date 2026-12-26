@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      # Plain vX.Y.Z only: a prerelease tag must not move v1 or latest.
+      # Plain vX.Y.Z only: a prerelease tag must not move v4 or latest.
       - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
@@ -21,6 +21,10 @@ jobs:
           cache: true
       - run: go vet ./...
       - run: go test ./...
+      # Nothing else here reads action.yml, and a file that does not parse
+      # breaks every caller.
+      - name: Check that action.yml parses
+        run: yq -e '.runs.image and .inputs.themes.default' action.yml
       # The Action runs the image this release publishes; a tag whose
       # action.yml names another version would run the wrong code.
       - name: Check the Action's image matches the tag
@@ -39,6 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -58,60 +63,27 @@ jobs:
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-  binaries:
-    needs: [test]
+  github-release:
+    needs: [test, docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    strategy:
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
-        with:
-          go-version: "1.26"
-          cache: true
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
-        run: |
-          bin=ghglance
-          [ "$GOOS" = windows ] && bin=ghglance.exe
-          mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o "dist/$bin" .
-          cd dist
-          if [ "$GOOS" = windows ]; then
-            zip "ghglance_${GOOS}_${GOARCH}.zip" "$bin"
-          else
-            tar -czf "ghglance_${GOOS}_${GOARCH}.tar.gz" "$bin"
-          fi
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: dist/ghglance_*.*
+          generate_release_notes: true
 
-  # Move the floating major-version tag (e.g. v1) to this release's commit so
-  # consumers using `uses: tiennm99/ghglance@v1` automatically pick up each new
+  # Move the floating major-version tag (e.g. v4) to this release's commit so
+  # consumers using `uses: tiennm99/ghglance@v4` automatically pick up each new
   # minor/patch release. Force-push is expected here — that's the point of a
   # floating tag.
   update-major-tag:
-    needs: [test, docker, binaries]
+    needs: [test, docker, github-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -131,3 +103,24 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f "$major" "$TAG"
           git push -f origin "$major"
+
+  # GitHub has no API for listing a release on the Marketplace: it takes a
+  # tick in the web UI, so link straight to it.
+  marketplace-reminder:
+    needs: [github-release]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          EDIT_URL: ${{ github.server_url }}/${{ github.repository }}/releases/edit/${{ github.ref_name }}
+          LISTING_URL: https://github.com/marketplace/actions/ghglance
+        run: |
+          echo "::notice title=Marketplace::Tick \"Publish this Action to the GitHub Marketplace\" at $EDIT_URL"
+          {
+            echo "### Publish to the Marketplace"
+            echo
+            echo "[Edit the release]($EDIT_URL), tick **Publish this Action to the GitHub Marketplace** and save."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! curl -fsSL --retry 3 -o /dev/null "$LISTING_URL"; then
+            echo "::warning title=Marketplace::$LISTING_URL does not open, so the README badge is a dead link"
+          fi

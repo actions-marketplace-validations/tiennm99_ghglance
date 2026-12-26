@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/tiennm99/ghglance/v2/internal/github"
-	"github.com/tiennm99/ghglance/v2/internal/theme"
+	"github.com/tiennm99/ghglance/v4/internal/github"
+	"github.com/tiennm99/ghglance/v4/internal/theme"
 )
 
 // Card renders one SVG for a Profile under the given theme.
@@ -33,6 +33,8 @@ var allCards = []Card{
 	streakCard{},
 	punchCard{},
 	recordsCard{},
+	recentFocusCard{},
+	notableContributionsCard{},
 }
 
 // RenderAll writes every card into outDir/<themeID>/.

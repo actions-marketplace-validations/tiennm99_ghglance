@@ -26,6 +26,8 @@ type profileGQL struct {
 		ContributionsCollection struct {
 			ContributionYears                   []int `json:"contributionYears"`
 			TotalCommitContributions            int   `json:"totalCommitContributions"`
+			TotalPullRequestContributions       int   `json:"totalPullRequestContributions"`
+			TotalIssueContributions             int   `json:"totalIssueContributions"`
 			TotalPullRequestReviewContributions int   `json:"totalPullRequestReviewContributions"`
 			ContributionCalendar                struct {
 				Weeks []struct {
@@ -56,36 +58,16 @@ type profileGQL struct {
 type FetchOptions struct {
 	IncludeForks   bool
 	IncludePrivate bool
-	// IncludeOrgRepos widens the repo-owned aggregates (stars, repo
-	// count, languages-by-size, top-starred) beyond the user's own namespace
-	// to org-owned repos they administer. Off by default: turning it on
-	// changes every one of those numbers, so it stays an explicit opt-in.
-	IncludeOrgRepos bool
+	// PublicCommitRepos keeps only public repos on the top-repos-by-commits
+	// card, which then says so in its title. Off by default: it changes
+	// which repos the card lists.
+	PublicCommitRepos bool
 }
 
-// adminPermission is the viewerPermission value that marks an org repo as
-// effectively the user's own. Members with WRITE/READ on a company repo they
-// never created would otherwise inflate every owned-repo aggregate.
-const adminPermission = "ADMIN"
-
-// repoAffiliations maps opts onto the ownerAffiliations argument. OWNER alone
-// is GitHub's "repos in your own namespace"; ORGANIZATION_MEMBER adds repos
-// owned by orgs the user belongs to, which viewerPermission then narrows.
-func repoAffiliations(opts FetchOptions) []string {
-	if opts.IncludeOrgRepos {
-		return []string{"OWNER", "ORGANIZATION_MEMBER"}
-	}
-	return []string{"OWNER"}
-}
-
-// ownedByUser reports whether a repo node counts as the user's own for the
-// repo-derived cards: anything in their namespace, plus org repos they
-// administer when opts allows it.
-func ownedByUser(r repoNode, login string, opts FetchOptions) bool {
-	if r.Owner == nil || r.Owner.Login == login {
-		return true
-	}
-	return opts.IncludeOrgRepos && r.ViewerPermission == adminPermission
+// ownedByUser reports whether a repo node sits in the user's own namespace,
+// the only repos the repo-derived cards count.
+func ownedByUser(r repoNode, login string) bool {
+	return r.Owner == nil || r.Owner.Login == login
 }
 
 // FetchProfile collects profile, stats and language-size data for the
@@ -105,8 +87,7 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 	const maxPages = 10
 	for page := 0; page < maxPages; page++ {
 		vars := map[string]any{
-			"login":        login,
-			"affiliations": repoAffiliations(opts),
+			"login": login,
 		}
 		if cursor != nil {
 			vars["after"] = *cursor
@@ -142,6 +123,8 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 
 			cc := u.ContributionsCollection
 			p.TotalCommits = cc.TotalCommitContributions
+			p.TotalPRsLastYear = cc.TotalPullRequestContributions
+			p.TotalIssuesLastYear = cc.TotalIssueContributions
 			p.TotalReviews = cc.TotalPullRequestReviewContributions
 			p.ContributionYears = append([]int(nil), cc.ContributionYears...)
 
@@ -161,7 +144,7 @@ func (c *Client) FetchProfile(ctx context.Context, login string, opts FetchOptio
 		}
 
 		for _, r := range u.Repositories.Nodes {
-			if !ownedByUser(r, p.Login, opts) {
+			if !ownedByUser(r, p.Login) {
 				continue
 			}
 			if r.IsFork && !opts.IncludeForks {
@@ -249,11 +232,24 @@ func (c *Client) FetchTopCommitRepos(ctx context.Context, p *Profile, opts Fetch
 	}
 	for _, cr := range resp.User.ContributionsCollection.CommitContributionsByRepository {
 		r := cr.Repository
-		if (r.IsFork && !opts.IncludeForks) || (r.IsPrivate && !opts.IncludePrivate) {
+		if (r.IsFork && !opts.IncludeForks) || (r.IsPrivate && (!opts.IncludePrivate || opts.PublicCommitRepos)) {
 			continue
 		}
 		p.TopCommitRepos = append(p.TopCommitRepos, RepoCommits{Repo: r.toRepoInfo(p.Login), Commits: cr.Contributions.TotalCount})
 	}
 	sortRepoCommits(p.TopCommitRepos)
+	if opts.PublicCommitRepos && len(p.TopCommitRepos) < publicCommitRepoRows &&
+		len(resp.User.ContributionsCollection.CommitContributionsByRepository) == maxCommitRepos {
+		c.warn("top repos by commits: GitHub returned its cap of %d repos, so public repos ranked behind private ones may be missing", maxCommitRepos)
+	}
 	return nil
 }
+
+// maxCommitRepos is the maxRepositories topCommitReposQuery asks for, the
+// most commitContributionsByRepository returns.
+const maxCommitRepos = 100
+
+// publicCommitRepoRows is how many rows the top-repos-by-commits card shows.
+// With fewer public repos than that left from a capped reply, public repos
+// past the cap could have filled the rest.
+const publicCommitRepoRows = 7

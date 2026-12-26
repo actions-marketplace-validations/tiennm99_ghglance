@@ -2,18 +2,26 @@ package github
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 // outsideReply answers outsidePRsQuery with the three counts and one page of
-// merged PRs in the given repos.
+// merged PRs in the given repos. Repo i of the page has 10*(i+1) stars, and
+// every repo but "b/y" has a primary language coloured "#" plus its name.
 func outsideReply(t *testing.T, merged, closed, open int, repos []string, next bool, cursor string) fakeReply {
 	t.Helper()
 	nodes := make([]any, len(repos))
 	for i, r := range repos {
-		nodes[i] = map[string]any{"repository": map[string]any{"nameWithOwner": r}}
+		repo := map[string]any{"nameWithOwner": r, "stargazerCount": 10 * (i + 1), "primaryLanguage": nil}
+		if r != "b/y" {
+			repo["primaryLanguage"] = map[string]any{"name": "Go", "color": "#" + r}
+		}
+		nodes[i] = map[string]any{"repository": repo}
 	}
 	return dataReply(t, map[string]any{
 		"closed": map[string]any{"issueCount": closed},
@@ -112,6 +120,13 @@ func TestFetchOutsidePRsExcludesOrgsAndPagesMerged(t *testing.T) {
 	if o.MergedRepoCount != 2 || o.TopRepos[0].NameWithOwner != "a/x" || o.TopRepos[0].Merged != 2 {
 		t.Errorf("top repos = %+v, want a/x with 2 first", o.TopRepos)
 	}
+	want := []OutsideRepo{
+		{NameWithOwner: "a/x", Merged: 2, Stars: 10, PrimaryColor: "#a/x"},
+		{NameWithOwner: "b/y", Merged: 1, Stars: 20}, // no primary language
+	}
+	if !reflect.DeepEqual(o.TopRepos, want) {
+		t.Errorf("top repos = %+v, want %+v", o.TopRepos, want)
+	}
 }
 
 func TestFetchOutsidePRsFallsBackWhenOrgLookupFails(t *testing.T) {
@@ -138,5 +153,28 @@ func TestFetchOutsidePRsFallsBackWhenOrgLookupFails(t *testing.T) {
 	}
 	if p.Outside == nil || p.Outside.Merged != 1 {
 		t.Errorf("outside = %+v, want the card filled anyway", p.Outside)
+	}
+}
+
+// TestFetchOutsidePRsWarnsPastSearchLimit: GitHub's search stops at 1,000
+// results and reports no next page there, so only the count shows the gap.
+func TestFetchOutsidePRsWarnsPastSearchLimit(t *testing.T) {
+	for _, tc := range []struct{ merged, warnings int }{{1000, 0}, {1500, 1}} {
+		page := 0
+		c, f := newFakeClient(t, func(fakeCall) fakeReply {
+			page++
+			return outsideReply(t, tc.merged, 0, 0, []string{"a/x"}, page < maxOutsidePages, "c"+strconv.Itoa(page))
+		})
+		var warnings []string
+		c.warnf = func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) }
+		if err := c.FetchOutsidePRs(context.Background(), &Profile{Login: "me"}, OwnOwners{}, time.Now()); err != nil {
+			t.Fatalf("FetchOutsidePRs: %v", err)
+		}
+		if n := len(f.callsFor(outsidePRsQuery)); n != maxOutsidePages {
+			t.Errorf("%d merged: %d searches, want %d", tc.merged, n, maxOutsidePages)
+		}
+		if len(warnings) != tc.warnings {
+			t.Errorf("%d merged: warnings = %q, want %d", tc.merged, warnings, tc.warnings)
+		}
 	}
 }
